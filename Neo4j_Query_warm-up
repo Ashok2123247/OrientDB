@@ -1,0 +1,368 @@
+Yes. You can improve first-execution query performance in **Neo4j Community Edition 5.x**, but there is an important distinction between two types of caching:
+
+1. **Query plan cache** – stores compiled execution plans so Neo4j does not need to compile the same query repeatedly.
+2. **Page cache** – keeps frequently accessed database data and indexes in memory, reducing disk I/O.
+
+Your issue after restarting Neo4j is likely related to page-cache warm-up, although query-plan recompilation can also contribute.
+
+**My recommendation:** Focus first on page-cache warm-up and memory configuration, then optimize query-plan caching and application query execution.
+
+## **1. Can query plans be retained after a restart?**
+
+Important limitation
+
+Neo4j Community Edition maintains query plans in memory. They are not persisted across database restarts.
+
+Therefore:
+
+- Before restart: frequently executed queries can reuse cached execution plans.
+- After restart: query plans must be generated again when queries execute.
+- As queries execute repeatedly: their plans are cached again.
+- Increasing query-cache capacity helps prevent frequent eviction, but does not preserve plans across restarts.
+
+Neo4j Community Edition does support query-plan caching. You do not need Enterprise Edition for this functionality.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Cypher Manual+1
+
+
+
+## **2. Best solution: Pre-warm the database after restart**
+
+Since you are using Community Edition, I recommend implementing an automated warm-up process.
+
+The idea is simple:
+
+1. Restart the Neo4j service.
+2. Wait until the database is online.
+3. Execute frequently used application queries.
+4. Allow Neo4j to populate its query-plan cache.
+5. Allow frequently accessed data and indexes to populate the page cache.
+6. Start normal application traffic.
+
+This is particularly useful when you have scheduled maintenance or regular service restarts.
+
+### **Example: Query warm-up**
+
+Create a Cypher file containing frequently executed application queries.
+
+`/opt/neo4j/scripts/warmup.cypher`
+
+```
+// Query 1 - Frequently accessed nodes
+MATCH (n:Person)
+WHERE n.id = $id
+RETURN n.id, n.name;
+
+// Query 2 - Frequently accessed relationships
+MATCH (p:Person)-[:WORKS_FOR]->(c:Company)
+WHERE p.id = $id
+RETURN p, c;
+
+// Query 3 - Frequently accessed properties
+MATCH (n:Person)
+WHERE n.status = 'ACTIVE'
+RETURN count(n);
+```
+
+Execute the queries using `cypher-shell` after the database starts.
+
+Example:
+
+```
+#!/bin/bash
+
+NEO4J_HOME="/var/lib/neo4j"
+LOGFILE="/var/log/neo4j_warmup.log"
+
+echo "Starting Neo4j warm-up: $(date)" >> "$LOGFILE"
+
+# Wait until Neo4j is available
+until cypher-shell -u neo4j -p 'PASSWORD' \
+  "RETURN 1" >/dev/null 2>&1
+do
+    sleep 10
+done
+
+echo "Neo4j is online" >> "$LOGFILE"
+
+# Execute frequently used queries
+cypher-shell -u neo4j -p 'PASSWORD' \
+  -f /opt/neo4j/scripts/warmup.cypher >> "$LOGFILE" 2>&1
+
+echo "Warm-up completed: $(date)" >> "$LOGFILE"
+```
+
+**Important:** This is an illustrative example. Replace the password handling with a secure authentication method. Also, the example queries need suitable parameter values and should be adapted to your actual application workload.
+
+Running representative queries warms both execution plans and the data they access. `EXPLAIN` alone warms planning but does not load the underlying graph data into the page cache.
+
+## **3. Configure query-plan cache size**
+
+Neo4j 5.x supports configuring the number of cached query execution plans.
+
+For your version, check the following setting in `neo4j.conf`:
+
+```
+server.db.query_cache_size=3000
+```
+
+The default is generally 1000 entries per database.
+
+My recommendation is to start with 3000 only if your application has many distinct frequently executed Cypher queries.
+
+For versions where the newer setting is available, it is:
+
+```
+server.memory.query_cache.per_db_cache_num_entries=3000
+```
+
+Do not configure both settings blindly. Check the actual setting supported by your installed version.
+
+You can verify the available settings using:
+
+```
+SHOW SETTINGS
+YIELD name, value
+WHERE name CONTAINS 'query_cache'
+RETURN name, value;
+```
+
+Increasing the cache size does not prevent cache loss after restart. It helps retain more plans during normal operation.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Upgrade and Migration Guide+1
+
+
+
+## **4. Page-cache configuration and memory tuning**
+
+This is probably the most important area for your issue.
+
+Neo4j page cache stores frequently accessed graph data, nodes, relationships and indexes in memory.
+
+After a restart, the Neo4j page cache starts empty and loads data as queries access it.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Operations Manual+1
+
+
+
+### **Recommended configuration**
+
+Check your current memory allocation in `neo4j.conf`.
+
+```
+server.memory.heap.initial_size=4G
+server.memory.heap.max_size=4G
+
+server.memory.pagecache.size=8G
+```
+
+These are illustrative values, not universal recommendations.
+
+For example, on a dedicated 16 GB server, you might start with:
+
+| Memory allocation      | Size |
+| ---------------------- | ---- |
+| JVM heap               | 4 GB |
+| Page cache             | 8 GB |
+| OS and other processes | 4 GB |
+
+Adjust according to database size, workload, transaction requirements and available RAM.
+
+**Important:** Increasing heap alone will not solve page-cache misses. You need sufficient page-cache memory to accommodate frequently accessed graph data and indexes.
+
+### **Can Community Edition perform automatic page-cache warm-up?**
+
+There is an important edition limitation:
+
+- Enterprise Edition supports active page-cache warm-up using previously collected cache profiles.
+- Community Edition does not support this active warm-up feature.
+
+The following settings are Enterprise functionality, so do not add them expecting them to work in Community Edition:
+
+```
+db.memory.pagecache.warmup.enable=true
+db.memory.pagecache.warmup.profile.interval=1m
+```
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Operations Manual+1
+
+For Community Edition, your best alternative is the application-query warm-up script described earlier.
+
+## **5. Other important Neo4j performance best practices**
+
+I recommend the following practices for your production database.
+
+### **A. Create appropriate indexes**
+
+Make sure frequently searched properties have indexes.
+
+Example:
+
+```
+CREATE INDEX person_id_idx IF NOT EXISTS
+FOR (n:Person)
+ON (n.id);
+```
+
+For multiple properties:
+
+```
+CREATE INDEX person_status_idx IF NOT EXISTS
+FOR (n:Person)
+ON (n.status);
+```
+
+Check existing indexes:
+
+```
+SHOW INDEXES;
+```
+
+An appropriate index can significantly reduce the amount of data that must be scanned.
+
+### **B. Use parameterized queries**
+
+Avoid generating different query strings for different input values.
+
+Not recommended:
+
+```
+MATCH (n:Person)
+WHERE n.id = 1001
+RETURN n;
+```
+
+Better:
+
+```
+MATCH (n:Person)
+WHERE n.id = $id
+RETURN n;
+```
+
+Pass different values through parameters.
+
+This allows Neo4j to reuse query plans more effectively.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Cypher Manual+1
+
+
+
+### **C. Review expensive queries using PROFILE**
+
+Execute:
+
+```
+PROFILE
+MATCH (n:Person)
+WHERE n.id = 1001
+RETURN n;
+```
+
+Check:
+
+- DbHits
+- Rows
+- Operator type
+- Estimated rows versus actual rows
+- Index usage
+- Total execution time
+
+Avoid `PROFILE` on expensive production queries without understanding their impact, as it actually executes the query.
+
+### **D. Monitor page-cache hit ratio**
+
+Monitor these metrics:
+
+| Metric                 | Purpose                                   |
+| ---------------------- | ----------------------------------------- |
+| Page cache hit ratio   | Measures cache effectiveness              |
+| Page cache usage ratio | Measures cache utilization                |
+| Page faults            | Identifies disk reads due to cache misses |
+| JVM heap usage         | Identifies memory pressure                |
+| GC time                | Identifies garbage-collection overhead    |
+
+Neo4j recommends maintaining a page-cache hit ratio above 98% in normal operating conditions.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://neo4j.com\&sz=32)
+
+Operations Manual
+
+
+
+### **E. Avoid unnecessary database restarts**
+
+If your database is stable, avoid restarting the Neo4j service unnecessarily.
+
+Every restart causes the in-memory query-plan cache to be rebuilt, and the page cache must warm up again.
+
+## **6. My recommended implementation for your production environment**
+
+I would implement these two improvements first.
+
+Option 1 — Recommended
+
+**Automated post-restart warm-up**
+
+- Create a list of frequently executed application queries.
+- Execute them through `cypher-shell`.
+- Schedule the script after Neo4j service startup.
+- Log query execution time before and after warm-up.
+- Allow application traffic after the warm-up completes.
+
+**Option 2 — Memory and query-cache optimization**
+
+- Review page-cache allocation.
+- Increase query-cache capacity if necessary.
+- Optimize indexes.
+- Use parameterized Cypher queries.
+- Monitor page-cache hit ratio and page faults.
+
+## **7. How to measure the improvement**
+
+I recommend collecting timings before and after implementing warm-up.
+
+| Test                      | Expected behaviour             |
+| ------------------------- | ------------------------------ |
+| First query after restart | Higher execution time          |
+| Second execution          | Lower execution time           |
+| After warm-up             | More consistent execution time |
+| Normal workload           | Better cache hit ratio         |
+
+For more detailed analysis, enable query logging and compare planning time and execution time.
+
+You can also inspect the execution plan with:
+
+```
+EXPLAIN
+MATCH (n:Person)
+WHERE n.id = 1001
+RETURN n;
+```
+
+## **8. One important clarification**
+
+I want to confirm your exact Neo4j version because there is a difference between these versions:
+
+- Neo4j 5.2.7
+- Neo4j 5.26.7
+
+I recall you previously discussed a Neo4j 5.26.x environment. The exact version matters when selecting configuration settings.
+
+**My final recommendation:** For Community Edition, implement a post-restart warm-up script that executes your top 20–50 frequently used application queries. Combine this with proper page-cache sizing. This is the most practical approach to reducing first-execution latency without upgrading to Enterprise Edition.
+
+Official references:
+
+- [Neo4j Page Cache and Warm-up](https://neo4j.com/docs/operations-manual/current/performance/disks-ram-and-other-tips/?utm_source=chatgpt.com)
+- [Neo4j Query Plan Caching](https://neo4j.com/docs/cypher-manual/current/planning-and-tuning/query-tuning/?utm_source=chatgpt.com)
+- [Neo4j Memory Configuration](https://neo4j.com/docs/operations-manual/current/performance/memory-configuration/?utm_source=chatgpt.com)
