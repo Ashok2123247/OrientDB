@@ -1,119 +1,70 @@
 WITH db_size_history AS
 (
-    SELECT
-        "timestamp",
-        server,
-        dbname,
-        sizeinbytes
+    SELECT "timestamp", server, dbname, sizeinbytes
     FROM db_size_current
 
     UNION ALL
 
-    SELECT
-        "timestamp",
-        server,
-        dbname,
-        sizeinbytes
+    SELECT "timestamp", server, dbname, sizeinbytes
     FROM db_size_history
 ),
-daily_latest AS
+monthly_snapshots AS
 (
     SELECT DISTINCT ON
     (
         server,
         dbname,
-        "timestamp"::date
+        DATE_TRUNC('month', "timestamp")
     )
-        "timestamp"::date AS snapshot_date,
+        DATE_TRUNC('month', "timestamp")::date AS month,
         server,
         dbname,
         sizeinbytes
     FROM db_size_history
-    WHERE "timestamp" >= CURRENT_DATE - INTERVAL '91 days'
+    WHERE "timestamp" >= DATE_TRUNC('month', CURRENT_DATE)
+                              - INTERVAL '3 months'
     ORDER BY
         server,
         dbname,
-        "timestamp"::date,
+        DATE_TRUNC('month', "timestamp"),
         "timestamp" DESC
 ),
-db_growth AS
+monthly_growth AS
 (
     SELECT
-        snapshot_date,
+        month,
         server,
         dbname,
-        sizeinbytes,
+        sizeinbytes AS month_end_size,
         LAG(sizeinbytes) OVER
         (
             PARTITION BY server, dbname
-            ORDER BY snapshot_date
-        ) AS previous_size
-    FROM daily_latest
+            ORDER BY month
+        ) AS previous_month_size
+    FROM monthly_snapshots
 )
 SELECT
-    snapshot_date,
+    TO_CHAR(month, 'YYYY-MM') AS month,
     server,
     dbname,
 
-    ROUND(sizeinbytes / 1024.0 / 1024 / 1024, 2)
+    ROUND(month_end_size / 1024.0 / 1024 / 1024, 2)
         AS current_size_gb,
 
-    ROUND(previous_size / 1024.0 / 1024 / 1024, 2)
-        AS previous_size_gb,
+    ROUND(previous_month_size / 1024.0 / 1024 / 1024, 2)
+        AS previous_month_size_gb,
 
     ROUND(
-        (sizeinbytes - previous_size)
+        (month_end_size - previous_month_size)
         / 1024.0 / 1024 / 1024, 2
-    ) AS daily_growth_gb,
+    ) AS monthly_growth_gb,
 
     ROUND(
-        ((sizeinbytes - previous_size)::numeric
-        / NULLIF(previous_size, 0)) * 100, 2
+        ((month_end_size - previous_month_size)::numeric
+        / NULLIF(previous_month_size, 0)) * 100, 2
     ) AS growth_percentage
 
-FROM db_growth
-WHERE snapshot_date >= CURRENT_DATE - INTERVAL '90 days'
-ORDER BY server, dbname, snapshot_date;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-SELECT
-    server,
-    dbname,
-
-    ROUND(
-        (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date ASC))[1]
-        / 1024.0 / 1024 / 1024, 2
-    ) AS starting_size_gb,
-
-    ROUND(
-        (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date DESC))[1]
-        / 1024.0 / 1024 / 1024, 2
-    ) AS current_size_gb,
-
-    ROUND(
-        (
-            (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date DESC))[1]
-            -
-            (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date ASC))[1]
-        ) / 1024.0 / 1024 / 1024, 2
-    ) AS total_growth_gb
-
-FROM daily_latest
-WHERE snapshot_date >= CURRENT_DATE - INTERVAL '90 days'
-GROUP BY server, dbname
-ORDER BY total_growth_gb DESC;
+FROM monthly_growth
+WHERE month >= DATE_TRUNC('month', CURRENT_DATE)
+                  - INTERVAL '2 months'
+ORDER BY server, dbname, month;
