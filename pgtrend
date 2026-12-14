@@ -1,0 +1,119 @@
+WITH db_size_history AS
+(
+    SELECT
+        "timestamp",
+        server,
+        dbname,
+        sizeinbytes
+    FROM db_size_current
+
+    UNION ALL
+
+    SELECT
+        "timestamp",
+        server,
+        dbname,
+        sizeinbytes
+    FROM db_size_history
+),
+daily_latest AS
+(
+    SELECT DISTINCT ON
+    (
+        server,
+        dbname,
+        "timestamp"::date
+    )
+        "timestamp"::date AS snapshot_date,
+        server,
+        dbname,
+        sizeinbytes
+    FROM db_size_history
+    WHERE "timestamp" >= CURRENT_DATE - INTERVAL '91 days'
+    ORDER BY
+        server,
+        dbname,
+        "timestamp"::date,
+        "timestamp" DESC
+),
+db_growth AS
+(
+    SELECT
+        snapshot_date,
+        server,
+        dbname,
+        sizeinbytes,
+        LAG(sizeinbytes) OVER
+        (
+            PARTITION BY server, dbname
+            ORDER BY snapshot_date
+        ) AS previous_size
+    FROM daily_latest
+)
+SELECT
+    snapshot_date,
+    server,
+    dbname,
+
+    ROUND(sizeinbytes / 1024.0 / 1024 / 1024, 2)
+        AS current_size_gb,
+
+    ROUND(previous_size / 1024.0 / 1024 / 1024, 2)
+        AS previous_size_gb,
+
+    ROUND(
+        (sizeinbytes - previous_size)
+        / 1024.0 / 1024 / 1024, 2
+    ) AS daily_growth_gb,
+
+    ROUND(
+        ((sizeinbytes - previous_size)::numeric
+        / NULLIF(previous_size, 0)) * 100, 2
+    ) AS growth_percentage
+
+FROM db_growth
+WHERE snapshot_date >= CURRENT_DATE - INTERVAL '90 days'
+ORDER BY server, dbname, snapshot_date;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+SELECT
+    server,
+    dbname,
+
+    ROUND(
+        (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date ASC))[1]
+        / 1024.0 / 1024 / 1024, 2
+    ) AS starting_size_gb,
+
+    ROUND(
+        (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date DESC))[1]
+        / 1024.0 / 1024 / 1024, 2
+    ) AS current_size_gb,
+
+    ROUND(
+        (
+            (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date DESC))[1]
+            -
+            (ARRAY_AGG(sizeinbytes ORDER BY snapshot_date ASC))[1]
+        ) / 1024.0 / 1024 / 1024, 2
+    ) AS total_growth_gb
+
+FROM daily_latest
+WHERE snapshot_date >= CURRENT_DATE - INTERVAL '90 days'
+GROUP BY server, dbname
+ORDER BY total_growth_gb DESC;
