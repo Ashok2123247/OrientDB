@@ -1,0 +1,102 @@
+
+// MongoDB Index Usage Report
+// Execute using mongosh
+
+const dbName = db.getName();
+
+function csv(value) {
+    if (value === null || value === undefined) {
+        return "";
+    }
+
+    return '"' + String(value).replace(/"/g, '""') + '"';
+}
+
+print([
+    "collectionname",
+    "indexname",
+    "indexfields",
+    "indexsize_mb",
+    "lastuseddate",
+    "createddate",
+    "status"
+].join(","));
+
+const collections = db.getCollectionInfos({
+    type: "collection"
+});
+
+collections.forEach(function (collectionInfo) {
+
+    const collName = collectionInfo.name;
+    const coll = db.getCollection(collName);
+
+    // Get index definitions
+    const indexes = coll.getIndexes();
+
+    // Get collection index sizes
+    const stats = db.runCommand({
+        collStats: collName,
+        scale: 1
+    });
+
+    // Get index usage statistics on this MongoDB node
+    let usageStats = [];
+
+    try {
+        usageStats = coll.aggregate([
+            { $indexStats: {} }
+        ]).toArray();
+    } catch (err) {
+        print("WARNING: Unable to get indexStats for " +
+              collName + ": " + err.message);
+        return;
+    }
+
+    const usageMap = {};
+
+    usageStats.forEach(function (item) {
+        usageMap[item.name] = item.accesses;
+    });
+
+    indexes.forEach(function (index) {
+
+        const indexName = index.name;
+
+        const usage = usageMap[indexName];
+
+        const accessCount = usage ? usage.ops : 0;
+
+        const indexSizeBytes =
+            stats.indexSizes &&
+            stats.indexSizes[indexName]
+                ? stats.indexSizes[indexName]
+                : 0;
+
+        const indexSizeMB =
+            (indexSizeBytes / (1024 * 1024)).toFixed(2);
+
+        const indexFields = JSON.stringify(index.key);
+
+        // Usage status since statistics collection started
+        const status = accessCount === 0
+            ? "NEVER_USED_SINCE_STATS_RESET"
+            : "USED_SINCE_STATS_RESET";
+
+        // MongoDB does not expose these timestamps natively
+        const lastUsedDate = "N/A";
+        const createdDate = "N/A";
+
+        print([
+            csv(collName),
+            csv(indexName),
+            csv(indexFields),
+            csv(indexSizeMB),
+            csv(lastUsedDate),
+            csv(createdDate),
+            csv(status)
+        ].join(","));
+    });
+});
+
+print("\nIndex usage report completed for database: " + dbName);
