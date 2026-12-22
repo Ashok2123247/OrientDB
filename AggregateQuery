@@ -1,0 +1,48 @@
+#!/bin/bash
+
+MONGO_URI="mongodb://username:password@hostname:27017/?authSource=admin"
+
+DATABASE="salesdb"
+COLLECTION="customers"
+
+OUTPUT="/tmp/mongo_aggregation.csv"
+
+mongosh "$MONGO_URI" --quiet --eval '
+
+const result = db.getSiblingDB("salesdb")
+    .getCollection("customers")
+    .aggregate([
+        {
+            $match: {
+                status: "ACTIVE"
+            }
+        },
+        {
+            $unwind: "$orders"
+        },
+        {
+            $group: {
+                _id: "$customer_id",
+                totalAmount: {
+                    $sum: "$orders.amount"
+                }
+            }
+        },
+        {
+            $project: {
+                _id: 0,
+                customer_id: "$_id",
+                totalAmount: 1
+            }
+        }
+    ]).toArray();
+
+print("customer_id,totalAmount");
+
+result.forEach(doc => {
+    print(doc.customer_id + "," + doc.totalAmount);
+});
+
+' > "$OUTPUT"
+
+echo "Export completed: $OUTPUT"
